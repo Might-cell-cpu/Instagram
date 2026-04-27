@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="pt-pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Racer Pro 3D</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; touch-action: none; }
+        #ui {
+            position: absolute; top: 20px; left: 20px; color: #fff;
+            text-shadow: 0 0 10px #0ff; font-size: 22px; pointer-events: none;
+            z-index: 10;
+        }
+        #shield-ui { color: #0f0; font-size: 16px; display: none; }
+        
+        #instructions {
+            position: absolute; bottom: 15%; width: 100%; text-align: center;
+            color: #0ff; font-size: 16px; text-transform: uppercase; letter-spacing: 3px;
+            animation: pulse 1.5s infinite; pointer-events: none;
+        }
+        
+        #game-over {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(10, 10, 25, 0.95); color: #fff; padding: 30px; 
+            border: 3px solid #0ff; text-align: center; display: none; 
+            border-radius: 20px; box-shadow: 0 0 40px rgba(0, 255, 255, 0.5);
+            z-index: 100; min-width: 280px;
+        }
+
+        #history {
+            margin-top: 20px;
+            text-align: left;
+            font-size: 14px;
+            border-top: 1px solid #333;
+            padding-top: 10px;
+        }
+        .history-item { display: flex; justify-content: space-between; margin-bottom: 5px; color: #0ff; }
+        
+        button {
+            background: linear-gradient(45deg, #00ffff, #0088ff); color: #000; 
+            border: none; padding: 15px 30px; font-weight: bold;
+            font-size: 18px; cursor: pointer; margin-top: 20px; border-radius: 50px;
+            transition: transform 0.2s;
+        }
+        button:active { transform: scale(0.9); }
+
+        @keyframes pulse { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
+        
+        #vignette {
+            position: fixed; top:0; left:0; width:100%; height:100%;
+            box-shadow: inset 0 0 100px rgba(0,0,0,0.8); pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="vignette"></div>
+    <div id="ui">
+        PONTOS: <span id="score">0</span><br>
+        <div id="shield-ui">ESCUDO ATIVO!</div>
+    </div>
+    
+    <div id="instructions">DESLIZA PARA DESVIAR</div>
+
+    <div id="game-over">
+        <h1 style="color: #ff0055; margin: 0 0 10px 0; font-size: 24px;">FIM DE JOGO</h1>
+        <p style="font-size: 20px; margin: 10px 0;">PONTUAÇÃO: <span id="final-score">0</span></p>
+        
+        <div id="history">
+            <div style="text-align: center; margin-bottom: 10px; color: #aaa;">MELHORES PONTUAÇÕES</div>
+            <div id="history-list"></div>
+        </div>
+
+        <button onclick="resetGame()">REPETIR</button>
+    </div>
+
+    <script>
+        let scene, camera, renderer, player, clock, tunnel;
+        let obstacles = [], powerups = [], particles = [];
+        let score = 0, isGameOver = false;
+        
+        const INITIAL_SPEED = 0.2; 
+        let speed = INITIAL_SPEED;
+        let targetX = 0, currentX = 0, shieldActive = false;
+        let shieldTimer = 0;
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x060610, 0.04);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 2, 6);
+            camera.rotation.x = -0.2;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            const amb = new THREE.AmbientLight(0xffffff, 0.4);
+            scene.add(amb);
+
+            const blueLight = new THREE.PointLight(0x00ffff, 2, 20);
+            blueLight.position.set(0, 2, 2);
+            scene.add(blueLight);
+
+            const shipGroup = new THREE.Group();
+            const bodyGeom = new THREE.ConeGeometry(0.3, 0.8, 4);
+            const bodyMat = new THREE.MeshPhongMaterial({ color: 0x00ffff, emissive: 0x004444 });
+            const body = new THREE.Mesh(bodyGeom, bodyMat);
+            body.rotation.x = Math.PI / 2;
+            shipGroup.add(body);
+
+            const wingGeom = new THREE.BoxGeometry(0.8, 0.05, 0.3);
+            const wing = new THREE.Mesh(wingGeom, bodyMat);
+            shipGroup.add(wing);
+            
+            player = shipGroup;
+            scene.add(player);
+
+            createWorld();
+
+            window.addEventListener('touchmove', (e) => {
+                if(isGameOver) return;
+                let touch = e.touches[0];
+                targetX = ((touch.clientX / window.innerWidth) - 0.5) * 10;
+                document.getElementById('instructions').style.opacity = 0;
+            }, { passive: false });
+
+            window.addEventListener('mousemove', (e) => {
+                if(isGameOver) return;
+                targetX = ((e.clientX / window.innerWidth) - 0.5) * 10;
+                document.getElementById('instructions').style.opacity = 0;
+            });
+
+            clock = new THREE.Clock();
+            animate();
+        }
+
+        function createWorld() {
+            const gridGeom = new THREE.PlaneGeometry(20, 1000, 20, 100);
+            const gridMat = new THREE.MeshBasicMaterial({ color: 0x00ffff, wireframe: true, transparent: true, opacity: 0.15 });
+            tunnel = new THREE.Mesh(gridGeom, gridMat);
+            tunnel.rotation.x = -Math.PI / 2;
+            tunnel.position.z = -450;
+            scene.add(tunnel);
+
+            for(let i = 0; i < 50; i++) {
+                const pilarGeom = new THREE.BoxGeometry(0.5, 10, 0.5);
+                const pilarMat = new THREE.MeshBasicMaterial({ color: 0x111122 });
+                const leftP = new THREE.Mesh(pilarGeom, pilarMat);
+                const rightP = new THREE.Mesh(pilarGeom, pilarMat);
+                leftP.position.set(-6, 5, -i * 20);
+                rightP.position.set(6, 5, -i * 20);
+                scene.add(leftP);
+                scene.add(rightP);
+            }
+        }
+
+        function spawnEntity() {
+            if (isGameOver) return;
+            
+            if(Math.random() > 0.985) { 
+                const geom = new THREE.SphereGeometry(0.3, 16, 16);
+                const mat = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
+                const p = new THREE.Mesh(geom, mat);
+                p.position.set((Math.random() - 0.5) * 9, 0.5, -60);
+                p.userData.type = 'shield';
+                scene.add(p);
+                powerups.push(p);
+            } else if (Math.random() > 0.97) { 
+                const size = 0.5 + Math.random() * 1.5;
+                const geom = new THREE.BoxGeometry(size, size, size);
+                const mat = new THREE.MeshPhongMaterial({ color: 0xff0066, emissive: 0x330011 });
+                const obs = new THREE.Mesh(geom, mat);
+                obs.position.set((Math.random() - 0.5) * 9, size/2, -60);
+                scene.add(obs);
+                obstacles.push(obs);
+            }
+        }
+
+        function createExplosion(pos) {
+            for(let i = 0; i < 15; i++) {
+                const pGeom = new THREE.SphereGeometry(0.1, 4, 4);
+                const pMat = new THREE.MeshBasicMaterial({ color: 0xff0066 });
+                const p = new THREE.Mesh(pGeom, pMat);
+                p.position.copy(pos);
+                p.userData.vel = new THREE.Vector3((Math.random()-0.5)*0.5, (Math.random()-0.5)*0.5, (Math.random()-0.5)*0.5);
+                p.userData.life = 1.0;
+                scene.add(p);
+                particles.push(p);
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+            
+            if (!isGameOver) {
+                currentX += (targetX - currentX) * 0.15;
+                player.position.x = currentX;
+                player.rotation.z = -(targetX - currentX) * 0.4;
+                player.position.y = 0.5 + Math.sin(Date.now() * 0.005) * 0.1;
+
+                tunnel.position.z += speed;
+                if(tunnel.position.z > 0) tunnel.position.z = -450;
+
+                speed += 0.00005; 
+
+                if(shieldActive) {
+                    shieldTimer -= delta;
+                    player.scale.set(1.2, 1.2, 1.2);
+                    if(shieldTimer <= 0) {
+                        shieldActive = false;
+                        document.getElementById('shield-ui').style.display = 'none';
+                        player.scale.set(1, 1, 1);
+                    }
+                }
+
+                spawnEntity();
+
+                for(let i = obstacles.length - 1; i >= 0; i--) {
+                    obstacles[i].position.z += speed;
+                    obstacles[i].rotation.y += 0.05;
+
+                    if (obstacles[i].position.distanceTo(player.position) < 1.2) {
+                        if(shieldActive) {
+                            createExplosion(obstacles[i].position);
+                            scene.remove(obstacles[i]);
+                            obstacles.splice(i, 1);
+                            shieldActive = false;
+                            document.getElementById('shield-ui').style.display = 'none';
+                        } else {
+                            gameOver();
+                        }
+                        continue;
+                    }
+
+                    if(obstacles[i].position.z > 10) {
+                        scene.remove(obstacles[i]);
+                        obstacles.splice(i, 1);
+                        score += 10;
+                        document.getElementById('score').innerText = score;
+                    }
+                }
+
+                for(let i = powerups.length - 1; i >= 0; i--) {
+                    powerups[i].position.z += speed;
+                    powerups[i].rotation.x += 0.1;
+                    if(powerups[i].position.distanceTo(player.position) < 1.0) {
+                        shieldActive = true;
+                        shieldTimer = 5.0;
+                        document.getElementById('shield-ui').style.display = 'block';
+                        scene.remove(powerups[i]);
+                        powerups.splice(i, 1);
+                    }
+                }
+            }
+
+            for(let i = particles.length - 1; i >= 0; i--) {
+                particles[i].position.add(particles[i].userData.vel);
+                particles[i].userData.life -= 0.02;
+                particles[i].material.opacity = particles[i].userData.life;
+                if(particles[i].userData.life <= 0) {
+                    scene.remove(particles[i]);
+                    particles.splice(i, 1);
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Função para gerir o histórico de pontuações
+        function updateHistory(newScore) {
+            let history = JSON.parse(localStorage.getItem('neon_racer_history')) || [];
+            history.push({ score: newScore, date: new Date().toLocaleDateString() });
+            // Ordenar por pontuação e manter apenas as 5 melhores
+            history.sort((a, b) => b.score - a.score);
+            history = history.slice(0, 5);
+            localStorage.setItem('neon_racer_history', JSON.stringify(history));
+            
+            const listElement = document.getElementById('history-list');
+            listElement.innerHTML = '';
+            history.forEach((item, index) => {
+                const div = document.createElement('div');
+                div.className = 'history-item';
+                div.innerHTML = `<span>#${index + 1} - ${item.date}</span> <span>${item.score}</span>`;
+                listElement.appendChild(div);
+            });
+        }
+
+        function gameOver() {
+            isGameOver = true;
+            createExplosion(player.position);
+            document.getElementById('game-over').style.display = 'block';
+            document.getElementById('final-score').innerText = score;
+            updateHistory(score);
+        }
+
+        function resetGame() {
+            score = 0;
+            speed = INITIAL_SPEED;
+            isGameOver = false;
+            shieldActive = false;
+            targetX = 0;
+            currentX = 0;
+            obstacles.forEach(o => scene.remove(o));
+            powerups.forEach(p => scene.remove(p));
+            obstacles = [];
+            powerups = [];
+            document.getElementById('game-over').style.display = 'none';
+            document.getElementById('score').innerText = '0';
+            document.getElementById('shield-ui').style.display = 'none';
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        window.onload = init;
+    </script>
+</body>
+</html>
